@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 )
+
+// ErrEmptyStreamResponse 表示上游流式返回 200 但未产出任何有效数据帧（例如空体或仅收到 data: [DONE]），
+// 调用方可据此安全回退到直接非流式请求，避免误判为账号故障。
+var ErrEmptyStreamResponse = errors.New("上游流式响应为空，未收到任何有效数据帧")
 
 // ChatCompletionAggregated 执行非流式对话补全，返回 OpenAI 兼容的完整 JSON 响应。
 //
@@ -70,6 +75,7 @@ func AssembleChatCompletionFromSSE(raw []byte, fallbackModel string) ([]byte, er
 		firstCreated   int64
 		firstModel     string
 		sawDataPayload bool
+		validChunks    int
 	)
 	toolAcc := make(map[int]*struct {
 		id   string
@@ -118,6 +124,7 @@ func AssembleChatCompletionFromSSE(raw []byte, fallbackModel string) ([]byte, er
 		if err := json.Unmarshal(payload, &chunk); err != nil {
 			continue
 		}
+		validChunks++
 		if firstID == "" && chunk.ID != "" {
 			firstID = chunk.ID
 		}
@@ -173,7 +180,8 @@ func AssembleChatCompletionFromSSE(raw []byte, fallbackModel string) ([]byte, er
 			return nil, &UpstreamError{
 				HTTPStatus: 0,
 				Kind:       ErrorKindTransient,
-				Message:    "上游流式响应为空",
+				Message:    ErrEmptyStreamResponse.Error(),
+				Cause:      ErrEmptyStreamResponse,
 			}
 		}
 		if code, msg, isErr := DetectEnvelopeError(raw); isErr {
@@ -182,7 +190,17 @@ func AssembleChatCompletionFromSSE(raw []byte, fallbackModel string) ([]byte, er
 		return raw, nil
 	}
 
-	// 流异常中断（无 finish_reason）时不返回半截答案，交由上层切号重试
+	// 流式 200 但未收到任何有效 JSON 数据帧（例如仅返回 data: [DONE]）：
+	// 标记为 ErrEmptyStreamResponse，便于网关安全回退直接非流式请求。
+	if validChunks == 0 {
+		return nil, &UpstreamError{
+			Kind:    ErrorKindTransient,
+			Message: ErrEmptyStreamResponse.Error(),
+			Cause:   ErrEmptyStreamResponse,
+		}
+	}
+
+	// 流异常中断（已收到部分帧但无 finish_reason）时不返回半截答案，交由上层切号重试
 	if finishReason == "" {
 		return nil, &UpstreamError{
 			Kind:    ErrorKindTransient,

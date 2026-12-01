@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -387,9 +388,17 @@ func TestAssembleChatCompletionFromSSE(t *testing.T) {
 		t.Fatalf("无 SSE data 行时应按普通 JSON 透传: %v %s", err, out3)
 	}
 
-	// 4. 流提前中断（无 finish_reason）应报瞬态错误，交由上层切号
+	// 4. 流提前中断（已收到部分帧但无 finish_reason）应报瞬态错误，交由上层切号，不误判为空流
 	truncated := "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n"
 	if _, err := AssembleChatCompletionFromSSE([]byte(truncated), "m"); err == nil {
 		t.Fatal("无 finish_reason 的中断流应返回错误")
+	} else if errors.Is(err, ErrEmptyStreamResponse) {
+		t.Fatalf("已收到数据帧的中断流不应归类为 ErrEmptyStreamResponse: %v", err)
+	}
+
+	// 5. 流式 200 但仅收到 data: [DONE]（0 有效数据帧）应返回 ErrEmptyStreamResponse，便于网关安全回退直发
+	emptyDone := "data: [DONE]\n\n"
+	if _, err := AssembleChatCompletionFromSSE([]byte(emptyDone), "m"); !errors.Is(err, ErrEmptyStreamResponse) {
+		t.Fatalf("0 有效帧的流式响应应返回 ErrEmptyStreamResponse，实际: %v", err)
 	}
 }

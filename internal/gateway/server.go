@@ -40,7 +40,7 @@ type smsLoginSession struct {
 	ExpiresAt  time.Time
 }
 
-// Server 聚合多协议 AI 网关、代理池、mihomo 登录节点桥与终端极客风 Web 控制台。
+// Server 聚合多协议 AI 网关、代理池、mihomo 登录节点桥与单页 Web 控制台。
 type Server struct {
 	cfgMgr    *config.Manager
 	pool      *accounts.Pool
@@ -114,6 +114,8 @@ func (s *Server) Handler() http.Handler {
 	// 账号池与登录
 	mux.HandleFunc("GET /api/admin/accounts", s.withPanelAuth(s.handleAdminListAccounts))
 	mux.HandleFunc("POST /api/admin/accounts/import", s.withPanelAuth(s.handleAdminImportAccount))
+	mux.HandleFunc("POST /api/admin/accounts/import-batch", s.withPanelAuth(s.handleAdminImportAccounts))
+	mux.HandleFunc("POST /api/admin/accounts/export", s.withPanelAuth(s.handleAdminExportAccounts))
 	mux.HandleFunc("POST /api/admin/accounts/sms/send", s.withPanelAuth(s.handleAdminSMSSend))
 	mux.HandleFunc("POST /api/admin/accounts/sms/verify", s.withPanelAuth(s.handleAdminSMSVerify))
 	mux.HandleFunc("GET /api/admin/accounts/oauth/captcha", s.withPanelAuth(s.handleAdminOAuthCaptcha))

@@ -32,7 +32,10 @@ import (
 // v1.2.1: 整合上游 v1.2.0——模型级额度冷却（免费额度耗尽只冷却对应模型，不冻结账号池）、
 // 路由 ErrNoActiveAccount 哨兵（无活跃账号按 503 而非模型不存在）、mihomo 订阅导入增强
 // （1000+ 节点/非 Clash UA/节点删除恢复与转入代理池）；保留 fork 全部加固与流式回退。
-const Version = "v1.2.1"
+// v1.2.6: 整合上游 v1.2.5——新增账号批量导出/导入（支持备份包/JSON 数组/NDJSON、skip/overwrite 冲突策略
+// 与迁移 ID 稳定还原）及非流式 0 帧/4xx 客户端错误自动回退直发；保留 fork 全部安全加固、
+// 8s 宽限期空白心跳保活（含 X-Accel-Buffering: no）及流式聚合（含 reasoning_content/raw usage/disable_stream_fallback）。
+const Version = "v1.2.6"
 
 // PanelAuth 保存 Web 控制台登录密码的安全哈希（不存明文）。
 type PanelAuth struct {

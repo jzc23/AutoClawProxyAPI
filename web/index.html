@@ -612,6 +612,8 @@ footer{
         <div class="toolbar">
           <button class="btn primary" onclick="openAddModal('sms')">+ 添加账号</button>
           <button class="btn" onclick="refreshBalances()">↻ 刷新全部余额</button>
+          <button class="btn" onclick="openBulkImportModal()">⬆ 批量导入</button>
+          <button class="btn" onclick="exportAccounts()">⬇ 导出账号</button>
           <button class="btn" onclick="batchAction('enable')">批量启用</button>
           <button class="btn warn" onclick="batchAction('disable')">批量停用</button>
           <button class="btn danger" onclick="batchAction('delete')">批量删除</button>
@@ -1106,6 +1108,50 @@ footer{
       </div>
       <button class="btn primary" onclick="importAccountJSON()">导入账号凭证</button>
     </div>
+  </div>
+</div>
+
+<!-- 批量导入账号弹窗 -->
+<div class="modal-mask" id="bulkImportModal" onclick="if(event.target.id==='bulkImportModal')closeBulkImportModal()">
+  <div class="modal" style="max-width:780px;width:94vw">
+    <div class="modal-head">
+      <h3>批量导入账号</h3>
+      <button class="btn sm" onclick="closeBulkImportModal()">✕ 关闭</button>
+    </div>
+    <div class="dim" style="font-size:12px;margin-bottom:10px">
+      支持三种格式：本面板导出的备份包、凭证 JSON 数组、每行一条的 NDJSON；导入过程无损保留凭证中的自定义字段，同名账号默认跳过。
+    </div>
+    <div class="form-grid" style="margin-bottom:10px">
+      <div class="field">
+        <label>区域归属（留空自动识别）</label>
+        <select id="bulkImpRegion">
+          <option value="">自动识别（按 JSON 内 region / 文件名）</option>
+          <option value="cn">强制国内版 (autoclawcn)</option>
+          <option value="global">强制国际版 (autoclawglobal)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>同名账号冲突策略</label>
+        <select id="bulkImpConflict">
+          <option value="skip">跳过已存在账号（默认，更安全）</option>
+          <option value="overwrite">覆盖更新已存在账号</option>
+        </select>
+      </div>
+    </div>
+    <div class="field" style="margin-bottom:10px">
+      <label>选择备份文件（可选，内容将填入下方文本框）</label>
+      <input type="file" id="bulkImpFile" accept=".json,.txt,.ndjson,.jsonl" onchange="readBulkImportFile(this)">
+    </div>
+    <div class="field" style="margin-bottom:12px">
+      <label>粘贴批量凭证内容</label>
+      <textarea id="bulkImpRaw" style="min-height:140px" placeholder='{"format":"autoclaw2api-accounts","accounts":[{"credential":{"region":"cn","accessToken":"..."}}]}
+
+或 [{"region":"cn","accessToken":"..."},{"region":"global","accessToken":"..."}]
+
+或每行一条 NDJSON：{"accessToken":"..."}'></textarea>
+    </div>
+    <button class="btn primary" id="bulkImpSubmit" onclick="submitBulkImport()">开始批量导入</button>
+    <div id="bulkImpResult" style="margin-top:12px"></div>
   </div>
 </div>
 
@@ -2832,6 +2878,108 @@ async function importAccountJSON(){
     closeAddModal();
     await Promise.all([loadAccounts(), loadOverview()]);
   } catch(e){ toast(e.message, true); }
+}
+
+/* ====== 账号批量导入 / 导出 ====== */
+async function exportAccounts(){
+  const ids = selectedAccountIDs();
+  const total = (cachedAccounts || []).length;
+  let target, tip;
+  if (ids.length){
+    tip = `将导出勾选的 ${ids.length} 个账号的完整凭证（含访问令牌）到 JSON 备份文件，请妥善保管，确认继续？`;
+    target = ids;
+  } else {
+    if (!total){ toast('当前账号池为空，没有可导出的账号', true); return; }
+    tip = `未勾选任何账号，将导出全部 ${total} 个账号的完整凭证（含访问令牌），确认继续？`;
+    target = [];
+  }
+  if (!confirm(tip)) return;
+  try{
+    const resp = await fetch('/api/admin/accounts/export', {
+      method:'POST',
+      credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ ids: target })
+    });
+    if (!resp.ok){
+      const data = await resp.json().catch(() => ({}));
+      throw new Error(data.error || ('导出失败 HTTP ' + resp.status));
+    }
+    const blob = await resp.blob();
+    const disposition = resp.headers.get('Content-Disposition') || '';
+    const m = disposition.match(/filename="?([^";]+)"?/);
+    const name = (m && m[1]) || ('autoclaw-accounts-' + new Date().toISOString().slice(0,19).replace(/[-:T]/g,'') + '.json');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
+    toast(`已导出 ${target.length || total} 个账号，浏览器已开始下载备份文件`);
+  } catch(e){ toast(e.message, true); }
+}
+
+function openBulkImportModal(){
+  document.getElementById('bulkImpResult').innerHTML = '';
+  document.getElementById('bulkImpFile').value = '';
+  document.getElementById('bulkImportModal').classList.add('open');
+}
+function closeBulkImportModal(){ document.getElementById('bulkImportModal').classList.remove('open'); }
+
+function readBulkImportFile(input){
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => { document.getElementById('bulkImpRaw').value = String(reader.result || ''); };
+  reader.onerror = () => toast('读取文件失败: ' + (reader.error && reader.error.message), true);
+  reader.readAsText(file, 'utf-8');
+}
+
+async function submitBulkImport(){
+  const raw = document.getElementById('bulkImpRaw').value.trim();
+  if (!raw){ toast('请先粘贴或选择批量凭证内容', true); return; }
+  const btn = document.getElementById('bulkImpSubmit');
+  btn.disabled = true;
+  btn.textContent = '正在导入…';
+  try{
+    const res = await apiFetch('/api/admin/accounts/import-batch', {
+      method:'POST',
+      body:JSON.stringify({
+        raw,
+        region: document.getElementById('bulkImpRegion').value,
+        on_conflict: document.getElementById('bulkImpConflict').value
+      })
+    });
+    renderBulkImportResult(res.summary);
+    toast(res.message, !!(res.summary && res.summary.failed > 0));
+    document.getElementById('bulkImpRaw').value = '';
+    document.getElementById('bulkImpFile').value = '';
+    await Promise.all([loadAccounts(), loadOverview()]);
+  } catch(e){
+    document.getElementById('bulkImpResult').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '开始批量导入';
+  }
+}
+
+function renderBulkImportResult(summary){
+  const box = document.getElementById('bulkImpResult');
+  if (!summary){ box.innerHTML = ''; return; }
+  const parts = [];
+  parts.push(`<div>新增 <span class="ok">${summary.added}</span> · 更新 <span class="ok">${summary.updated}</span> · 跳过 <span class="warn">${summary.skipped}</span> · 失败 <span class="err">${summary.failed}</span>（共 ${summary.total} 条）</div>`);
+  const details = (summary.items || []).filter(it => it.status === 'failed' || it.status === 'skipped');
+  if (details.length){
+    parts.push('<div class="dim" style="font-size:12px;margin-top:8px">未入库条目明细：</div>');
+    const rows = details.slice(0, 100).map(it =>
+      `<div class="ln" style="font-size:12px">#${it.index} <span class="dim">[${it.status}]</span> ${esc(it.label || it.id || '未命名')} — ${esc(it.error || '')}</div>`).join('');
+    parts.push(`<div style="max-height:180px;overflow:auto">${rows}</div>`);
+    if (details.length > 100) parts.push(`<div class="dim" style="font-size:12px">… 其余 ${details.length - 100} 条明细已省略</div>`);
+  } else {
+    parts.push('<div class="ok" style="font-size:12px;margin-top:6px">全部条目均已成功导入</div>');
+  }
+  box.innerHTML = parts.join('');
 }
 
 function openEditModal(id){

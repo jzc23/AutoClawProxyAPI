@@ -225,17 +225,31 @@ func (s *Server) executeChatWithFailover(ctx context.Context, requestedModel str
 			continue
 		}
 		// 非流式默认走内部流式回退：上游 stream:false 管道不向模型投递用户内容，
-		// 改发 stream:true 并在网关聚合完整 JSON；配置 disable_stream_fallback=true 时恢复直发
-		chatCall := protocol.ChatCompletion
-		if !s.cfgMgr.Get().Upstream.DisableStreamFallback {
-			chatCall = protocol.ChatCompletionAggregated
-		}
-		respBytes, errCall := chatCall(ctx, client, protocol.ChatRequest{
+		// 改发 stream:true 并在网关聚合完整 JSON；配置 disable_stream_fallback=true 时恢复直发。
+		// 若内部流式返回 0 有效帧（如仅 data: [DONE]）或 4xx 客户端错误（如个别模型不支持 stream），
+		// 则自动回退到直接非流式请求；限流/额度/瞬态/中断错误不回退，避免重复消耗。
+		chatReq := protocol.ChatRequest{
 			BaseURL: baseURL,
 			Token:   acc.Cred.AccessToken,
 			Model:   target.UpstreamModel,
 			Body:    chatBody,
-		})
+		}
+		var (
+			respBytes []byte
+			errCall   error
+		)
+		if s.cfgMgr.Get().Upstream.DisableStreamFallback {
+			respBytes, errCall = protocol.ChatCompletion(ctx, client, chatReq)
+		} else {
+			respBytes, errCall = protocol.ChatCompletionAggregated(ctx, client, chatReq)
+			if errCall != nil && (errors.Is(errCall, protocol.ErrEmptyStreamResponse) || isClientUpstreamError(errCall)) {
+				if s.logger != nil {
+					s.logger.Warn("Gateway", "账号 [%s] (%s) 模型 %s 非流式内部流式聚合未成功（%v），回退直接非流式请求",
+						acc.Cred.DisplayLabel(), target.Region, target.UpstreamModel, errCall)
+				}
+				respBytes, errCall = protocol.ChatCompletion(ctx, client, chatReq)
+			}
+		}
 		if errCall == nil {
 			s.pool.ReportSuccess(acc.ID)
 			return respBytes, acc, nil
@@ -435,4 +449,15 @@ func writeOpenAIUpstreamError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeOpenAIError(w, http.StatusBadGateway, "upstream_error", err.Error())
+}
+
+// isClientUpstreamError 判断上游错误是否为客户端类错误（4xx 请求问题，
+// 如个别模型不支持 stream 参数）。这类错误未消耗额度，可安全回退
+// 到直接非流式请求；限流/额度/瞬态错误不回退，避免重复消耗。
+func isClientUpstreamError(err error) bool {
+	var uerr *protocol.UpstreamError
+	if errors.As(err, &uerr) && uerr != nil {
+		return uerr.Kind == protocol.ErrorKindClient
+	}
+	return false
 }

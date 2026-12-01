@@ -31,6 +31,16 @@ type UpstreamError struct {
 	// ModelScoped 标记该额度错误仅作用于单个模型（模型免费额度耗尽），
 	// 冷却应下放到（账号, 模型）维度，避免影响同账号下的其它模型。
 	ModelScoped bool
+	// Cause 可选的底层哨兵错误（供 errors.Is 判断，如 ErrEmptyStreamResponse）。
+	Cause error
+}
+
+// Unwrap 暴露底层错误原因，支持 errors.Is 匹配哨兵错误。
+func (e *UpstreamError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 func (e *UpstreamError) Error() string {
